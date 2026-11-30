@@ -13,7 +13,7 @@ nondestructive, all on-device. No uploads, no server, no accounts.
 - every censor is an **object**: tap it in move mode to select, drag to
   reposition, resize boxes from their corner handles, adjust its effect
   (mosaic / blur) and strength, or delete it
-- creating a box or freehand censor returns to move mode automatically
+- box and freehand tools stay active after drawing; in box mode, drag inside the selected box to move it, drag its corner handles to resize, or drag elsewhere to draw another
 - keyboard shortcuts: M = box, V = move, B = brush, [ / ] = effect strength, Cmd/Ctrl+C then Cmd/Ctrl+V to copy and paste the selected object, Alt-drag to duplicate an object, Shift-drag to lock movement onto the horizontal or vertical line through the object's start position
 - undo and redo controls cover edits to censor objects
 - opening a new image asks for confirmation when edit history would be lost

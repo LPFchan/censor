@@ -1,4 +1,4 @@
-const CACHE = 'censor-v18';
+const CACHE = 'censor-v19';
 const ASSETS = [
   './',
   './index.html',

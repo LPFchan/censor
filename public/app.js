@@ -50,6 +50,7 @@ async function loadImage(source) {
     fitView();
     resetHistory();
     requestRender();
+    updateCursor();
     setLoadStatus('');
     return true;
   } catch (err) {
@@ -456,18 +457,68 @@ const heldKeys = { alt: false, shift: false };
 const altHeld = (e) => e.altKey || heldKeys.alt;
 const shiftHeld = (e) => e.shiftKey || heldKeys.shift;
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') heldKeys.alt = true;
+  if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') {
+    heldKeys.alt = true;
+    updateCursor();
+  }
   if (e.key === 'Shift') heldKeys.shift = true;
 });
 window.addEventListener('keyup', (e) => {
-  if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') heldKeys.alt = false;
+  if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') {
+    heldKeys.alt = false;
+    updateCursor();
+  }
   if (e.key === 'Shift') heldKeys.shift = false;
+});
+
+let lastPointer = null;
+
+function resizeCursor(corner) {
+  return corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize';
+}
+
+function updateCursor(p = lastPointer, e = null) {
+  if (!state.img) { canvas.style.cursor = ''; return; }
+  if (gesture) {
+    switch (gesture.type) {
+      case 'pan': canvas.style.cursor = 'grabbing'; return;
+      case 'drag': canvas.style.cursor = 'move'; return;
+      case 'resize': canvas.style.cursor = resizeCursor(gesture.corner); return;
+      case 'draw-rect':
+      case 'draw-stroke': canvas.style.cursor = 'crosshair'; return;
+    }
+    return;
+  }
+  const ip = p ? toImage(p) : null;
+  if (ip) {
+    const handle = hitResizeHandle(ip);
+    if (handle) { canvas.style.cursor = resizeCursor(handle); return; }
+    if ((e ? altHeld(e) : heldKeys.alt) && hitObject(ip)) {
+      canvas.style.cursor = 'copy';
+      return;
+    }
+  }
+  if (state.space) { canvas.style.cursor = 'grab'; return; }
+  if (state.tool === 'move') {
+    canvas.style.cursor = ip && hitObject(ip) ? 'move' : 'grab';
+  } else if (state.tool === 'rect') {
+    const sel = selectedRect();
+    canvas.style.cursor = ip && sel && hitRect(sel.rect, ip) ? 'move' : 'crosshair';
+  } else {
+    canvas.style.cursor = 'crosshair';
+  }
+}
+
+canvas.addEventListener('pointerleave', () => {
+  lastPointer = null;
+  if (!gesture) updateCursor();
 });
 
 canvas.addEventListener('pointerdown', (e) => {
   if (!state.img) return;
   canvas.setPointerCapture(e.pointerId);
   const p = eventPos(e);
+  lastPointer = p;
   pointers.set(e.pointerId, p);
 
   if (pointers.size === 2) {
@@ -486,8 +537,9 @@ canvas.addEventListener('pointerdown', (e) => {
   const ip = toImage(p);
   const handle = hitResizeHandle(ip);
   if (handle) {
-    const obj = state.objects.find(o => o.id === state.selected);
+    const obj = selectedRect();
     gesture = { type: 'resize', id: obj.id, corner: handle, original: { ...obj.rect } };
+    updateCursor(p, e);
     return;
   }
 
@@ -500,6 +552,7 @@ canvas.addEventListener('pointerdown', (e) => {
       selectObject(clone.id);
       gesture = newDragGesture(clone.id, hit.id, ip);
       requestRender();
+      updateCursor(p, e);
       return;
     }
   }
@@ -513,11 +566,17 @@ canvas.addEventListener('pointerdown', (e) => {
       if (state.tool === 'move') selectObject(null);
       gesture = { type: 'pan', last: p };
     }
+    updateCursor(p, e);
     return;
   }
 
   if (state.tool === 'rect') {
-    gesture = { type: 'draw-rect', start: ip, cur: ip };
+    const sel = selectedRect();
+    if (sel && hitRect(sel.rect, ip)) {
+      gesture = newDragGesture(sel.id, null, ip);
+    } else {
+      gesture = { type: 'draw-rect', start: ip, cur: ip };
+    }
   } else {
     const obj = {
       id: uid(), kind: 'stroke', effect: state.mode, intensity: state.intensity,
@@ -528,13 +587,22 @@ canvas.addEventListener('pointerdown', (e) => {
     gesture = { type: 'draw-stroke', id: obj.id };
     requestRender();
   }
+  updateCursor(p, e);
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!pointers.has(e.pointerId)) return;
+  if (!state.img) return;
   const p = eventPos(e);
+  lastPointer = p;
+  if (!pointers.has(e.pointerId)) {
+    updateCursor(p, e);
+    return;
+  }
   pointers.set(e.pointerId, p);
-  if (!gesture) return;
+  if (!gesture) {
+    updateCursor(p, e);
+    return;
+  }
 
   if (gesture.type === 'pinch' && pointers.size === 2) {
     const [a, b] = [...pointers.values()];
@@ -616,16 +684,17 @@ function endPointer(e) {
       state.objects.push(obj);
       selectObject(obj.id);
       commitHistory();
-      setTool('move');
+    } else if (e.type !== 'pointercancel' && state.selected) {
+      selectObject(null);
     }
     render();
   } else if (gesture.type === 'draw-stroke') {
     commitHistory();
-    setTool('move');
   } else if (gesture.type === 'drag' || gesture.type === 'resize') {
     commitHistory();
   }
   gesture = null;
+  updateCursor(eventPos(e), e);
   requestRender(); // clears the alt-drag source outline after release
 }
 canvas.addEventListener('pointerup', endPointer);
@@ -658,12 +727,21 @@ function previewRect(a, b) {
   ctx.restore();
 }
 
+function hitRect(rect, ip) {
+  return ip.x >= rect.x && ip.x <= rect.x + rect.w &&
+         ip.y >= rect.y && ip.y <= rect.y + rect.h;
+}
+
+function selectedRect() {
+  const obj = state.objects.find(o => o.id === state.selected);
+  return obj && obj.kind === 'rect' ? obj : null;
+}
+
 function hitObject(ip) {
   for (let i = state.objects.length - 1; i >= 0; i--) {
     const o = state.objects[i];
     if (o.kind === 'rect') {
-      if (ip.x >= o.rect.x && ip.x <= o.rect.x + o.rect.w &&
-          ip.y >= o.rect.y && ip.y <= o.rect.y + o.rect.h) return o;
+      if (hitRect(o.rect, ip)) return o;
     } else {
       for (let j = 0; j < o.points.length; j++) {
         if (distToSeg(ip, o.points[j], o.points[j + 1] || o.points[j]) <= o.radius) return o;
@@ -674,8 +752,8 @@ function hitObject(ip) {
 }
 
 function hitResizeHandle(ip) {
-  const obj = state.objects.find(o => o.id === state.selected);
-  if (!obj || obj.kind !== 'rect') return null;
+  const obj = selectedRect();
+  if (!obj) return null;
   const threshold = 18 / state.view.scale;
   const corners = {
     nw: [obj.rect.x, obj.rect.y],
@@ -767,6 +845,7 @@ function setTool(tool) {
   document.querySelectorAll('#toolbar [data-tool]').forEach(b =>
     b.classList.toggle('on', b.dataset.tool === tool));
   $('brushRow').classList.toggle('show', tool === 'pen');
+  updateCursor();
 }
 
 document.querySelectorAll('#toolbar [data-tool]').forEach(btn => {
@@ -780,6 +859,7 @@ function selectObject(id) {
   $('newbar').classList.toggle('show', !obj);
   if (obj) syncSelUI(obj);
   requestRender();
+  updateCursor();
 }
 
 function syncSelUI(obj) {
@@ -987,14 +1067,14 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  if (e.key === ' ') { state.space = true; e.preventDefault(); }
+  if (e.key === ' ') { state.space = true; updateCursor(); e.preventDefault(); }
   if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected) {
     state.objects = state.objects.filter(o => o.id !== state.selected);
     selectObject(null);
     commitHistory();
   }
 });
-window.addEventListener('keyup', (e) => { if (e.key === ' ') state.space = false; });
+window.addEventListener('keyup', (e) => { if (e.key === ' ') { state.space = false; updateCursor(); } });
 
 canvas.addEventListener('wheel', (e) => {
   if (!state.img) return;
