@@ -16,7 +16,7 @@
 # faster than the scalar build, same bytes out.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
-LJT_TAG=3.2.1
+LJT_TAG=3.2.2
 EMSDK_IMAGE=emscripten/emsdk:7.0.5
 
 if ! command -v emcc >/dev/null 2>&1; then
