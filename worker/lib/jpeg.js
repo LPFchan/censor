@@ -53,7 +53,7 @@ export async function decodeJpeg(bytes, scaleDenom = 1) {
   let result;
   try {
     result = mod.decode(bytes, scaleDenom);
-  } catch (e) {
+  } catch {
     throw new CensorError('could not decode image (supported: PNG, JPEG)');
   }
   if (!result) throw new CensorError('could not decode image (supported: PNG, JPEG)');
@@ -87,7 +87,7 @@ export async function censorJpeg(bytes, regions, orientation = 1) {
   let result;
   try {
     result = mod.censor(bytes, regions, orientation);
-  } catch (e) {
+  } catch {
     throw new CensorError('could not decode image (supported: PNG, JPEG)');
   }
   if (result.error) {

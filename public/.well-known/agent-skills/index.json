@@ -6,7 +6,7 @@
       "type": "skill-md",
       "description": "Censor regions of an image with mosaic or Gaussian blur via the censor MCP server. Images are processed in memory and never stored.",
       "url": "https://censor.lost.plus/skills/censor-image/SKILL.md",
-      "digest": "sha256:ad52ec0590660bd19abad5ad893146ccd37c975bc8919f32cfd8305d7a727230"
+      "digest": "sha256:665363adeca5ae812503de912055502e4514444dd22d0919fd1ba8a76aacbc1d"
     }
   ]
 }

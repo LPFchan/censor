@@ -8,7 +8,9 @@
     "pako": "^2.1.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@cloudflare/vitest-pool-workers": "^0.22.0",
+    "typescript": "^7.1.2",
     "vitest": "^4.1.11",
     "wrangler": "^4.0.0"
   },
@@ -16,6 +18,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "vitest run"
+    "lint": "biome check .",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
+    "test": "vitest run",
+    "ci": "./scripts/ci.sh"
   }
 }

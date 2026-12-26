@@ -48,7 +48,7 @@ grep -q '^#define SIMD_ARCHITECTURE  WASM$' build/jconfigint.h || {
   exit 1
 }
 for name in dec enc censor; do
-  em++ -O3 -msimd128 --bind "$name.cpp" build/libjpeg.a \
+  em++ -O3 -msimd128 -Wall -Wextra -Werror --bind "$name.cpp" build/libjpeg.a \
     -I libjpeg-turbo -I libjpeg-turbo/src -I build \
     -s ALLOW_MEMORY_GROWTH=1 -s INITIAL_MEMORY=16MB \
     -s MODULARIZE=1 -s EXPORT_ES6=1 -s EXPORT_NAME="jpeg_$name" \

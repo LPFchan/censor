@@ -2,14 +2,14 @@
 // assets binding are the real thing. Every request goes through the Worker's
 // default export exactly as the gateway's service binding would call it.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:test';
 
 import worker from '../worker/index.js';
 import {
   handleMcp, resetAdmissionState,
   CENSOR_IMAGE_INPUT_SCHEMA, GET_IMAGE_INFO_INPUT_SCHEMA,
-  MAX_MCP_BODY, MAX_JSON_NON_IMAGE, RATE_PER_MINUTE, MAX_INFLIGHT,
+  MAX_MCP_BODY, MAX_JSON_NON_IMAGE, RATE_PER_MINUTE, RATE_PER_HOUR, MAX_INFLIGHT,
 } from '../worker/mcp.js';
 import {
   decodeImage, censor, applyExifOrientation, toStoredBox, readExifOrientation,
@@ -631,7 +631,7 @@ describe('admission', () => {
     expect(res.headers.get('retry-after')).toBe('5');
     // Releasing lets the pull resolve, but the stream never closes; cancel by
     // resetting state as an isolate restart would.
-    holds.forEach((h) => h());
+    holds.forEach((h) => { h(); });
     resetAdmissionState();
     expect((await rpc('ping')).status).toBe(200);
     void inflight;
@@ -647,6 +647,29 @@ describe('admission', () => {
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
     // Another address is unaffected.
     expect((await rpc('ping', {}, { headers: { 'cf-connecting-ip': '203.0.113.10' } })).status).toBe(200);
+  });
+
+  it('computes hourly retry-after against the 1-hour window when the hourly limit is hit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const t0 = new Date('2026-01-01T00:00:00Z').getTime();
+      const headers = { 'cf-connecting-ip': '203.0.113.11' };
+      const batches = RATE_PER_HOUR / RATE_PER_MINUTE;
+      for (let b = 0; b < batches; b++) {
+        vi.setSystemTime(t0 + b * 61_000);
+        for (let i = 0; i < RATE_PER_MINUTE; i++) {
+          expect((await rpc('ping', {}, { headers })).status).toBe(200);
+        }
+      }
+      const now = t0 + batches * 61_000;
+      vi.setSystemTime(now);
+      const limited = await rpc('ping', {}, { headers });
+      expect(limited.status).toBe(429);
+      const expected = Math.ceil((3_600_000 - (now - t0)) / 1000);
+      expect(Number(limited.headers.get('retry-after'))).toBe(expected);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -704,5 +727,20 @@ describe('static and discovery routes', () => {
     const res = await worker.fetch(request('/skills/censor-image/SKILL.md'), env);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('censor_image');
+  });
+
+  it('matches the agent-skills index SHA-256 digest to SKILL.md', async () => {
+    const [indexRes, skillRes] = await Promise.all([
+      worker.fetch(request('/.well-known/agent-skills/index.json'), env),
+      worker.fetch(request('/skills/censor-image/SKILL.md'), env),
+    ]);
+    expect(indexRes.status).toBe(200);
+    expect(skillRes.status).toBe(200);
+    const index = await indexRes.json();
+    const entry = index.skills.find((s) => s.name === 'censor-image');
+    expect(entry).toBeDefined();
+    const hashBuf = await crypto.subtle.digest('SHA-256', await skillRes.arrayBuffer());
+    const hex = Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+    expect(entry.digest).toBe(`sha256:${hex}`);
   });
 });
