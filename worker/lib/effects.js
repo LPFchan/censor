@@ -60,7 +60,7 @@ export function b64ToBytes(b64) {
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
-  } catch (e) {
+  } catch {
     throw new CensorError('image data is not valid base64');
   }
 }
@@ -186,7 +186,7 @@ export function headerDimensions(bytes, format) {
     const len = u16(pos + 2);
     const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
     if (isSof) {
-      if (pos + 9 > bytes.length) throw undecodable();
+      if (pos + 10 > bytes.length) throw undecodable();
       // Component sampling factors follow: id, (h << 4 | v), quant table.
       const n = bytes[pos + 9];
       const components = [];
@@ -225,6 +225,11 @@ export async function encodeImage(raster, format) {
  * A box in the coordinates the caller sees (after EXIF rotation) mapped back
  * to the JPEG's stored pixel grid; the inverse of applyExifOrientation on
  * continuous coordinates. `w` and `h` are the STORED dimensions.
+ * @param {number} orientation
+ * @param {number} w
+ * @param {number} h
+ * @param {[number, number, number, number]} box
+ * @returns {[number, number, number, number]}
  */
 export function toStoredBox(orientation, w, h, [x0, y0, x1, y1]) {
   switch (orientation) {
@@ -328,12 +333,13 @@ export function readExifOrientation(bytes) {
         pos += 2 + len;
       }
     }
-  } catch (e) { /* malformed EXIF means no rotation */ }
+  } catch { /* malformed EXIF means no rotation */ }
   return 1;
 }
 
 function parseTiffOrientation(bytes, start, len) {
-  if (start + 8 > bytes.length) return 1;
+  const end = Math.min(bytes.length, start + len);
+  if (len < 8 || start + 8 > end) return 1;
   const le = bytes[start] === 0x49 && bytes[start + 1] === 0x49;
   const be = bytes[start] === 0x4d && bytes[start + 1] === 0x4d;
   if (!le && !be) return 1;
@@ -343,11 +349,11 @@ function parseTiffOrientation(bytes, start, len) {
     : ((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 0;
   if (u16(start + 2) !== 42) return 1;
   const ifd = start + u32(start + 4);
-  if (ifd + 2 > bytes.length) return 1;
+  if (ifd + 2 > end) return 1;
   const count = u16(ifd);
   for (let i = 0; i < count; i++) {
     const entry = ifd + 2 + i * 12;
-    if (entry + 12 > bytes.length) return 1;
+    if (entry + 12 > end) return 1;
     if (u16(entry) === EXIF_ORIENT_TAG) {
       const v = u16(entry + 8);
       return v >= 1 && v <= 8 ? v : 1;
@@ -468,7 +474,9 @@ function normalizeRegions(img, regions) {
     if (!(strength >= lo && strength <= hi)) {
       throw new CensorError(`region ${i}: ${effect} strength must be ${lo}..${hi}`);
     }
-    return { box: [x, y, x + w, y + h], shape, effect, strength };
+    /** @type {[number, number, number, number]} */
+    const box = [x, y, x + w, y + h];
+    return { box, shape, effect, strength };
   });
 }
 
@@ -478,6 +486,7 @@ export function censor(img, regions) {
   for (const r of normalizeRegions(img, regions)) {
     const [x0, y0, x1, y1] = r.box;
     const pad = padFor(r.effect, r.strength);
+    let gx0, gy0, gx1, gy1;
     if (r.effect === 'mosaic') {
       const cell = Math.max(MOSAIC_MIN, Math.round(r.strength));
       const useRegionAnchor = r.shape === 'ellipse' || x0 < 0 || y0 < 0;
@@ -485,17 +494,17 @@ export function censor(img, regions) {
       const anchorY = useRegionAnchor ? Math.floor(y0) : 0;
       const candX = Math.max(0, Math.floor(x0) - pad);
       const candY = Math.max(0, Math.floor(y0) - pad);
-      var gx0 = Math.max(0, anchorX + Math.floor((candX - anchorX) / cell) * cell);
-      var gy0 = Math.max(0, anchorY + Math.floor((candY - anchorY) / cell) * cell);
+      gx0 = Math.max(0, anchorX + Math.floor((candX - anchorX) / cell) * cell);
+      gy0 = Math.max(0, anchorY + Math.floor((candY - anchorY) / cell) * cell);
       const endX = Math.min(img.width, Math.ceil(x1) + pad);
       const endY = Math.min(img.height, Math.ceil(y1) + pad);
-      var gx1 = Math.min(img.width, anchorX + Math.ceil((endX - anchorX) / cell) * cell);
-      var gy1 = Math.min(img.height, anchorY + Math.ceil((endY - anchorY) / cell) * cell);
+      gx1 = Math.min(img.width, anchorX + Math.ceil((endX - anchorX) / cell) * cell);
+      gy1 = Math.min(img.height, anchorY + Math.ceil((endY - anchorY) / cell) * cell);
     } else {
-      var gx0 = Math.max(0, Math.floor(x0) - pad);
-      var gy0 = Math.max(0, Math.floor(y0) - pad);
-      var gx1 = Math.min(img.width, Math.ceil(x1) + pad);
-      var gy1 = Math.min(img.height, Math.ceil(y1) + pad);
+      gx0 = Math.max(0, Math.floor(x0) - pad);
+      gy0 = Math.max(0, Math.floor(y0) - pad);
+      gx1 = Math.min(img.width, Math.ceil(x1) + pad);
+      gy1 = Math.min(img.height, Math.ceil(y1) + pad);
     }
     if (gx1 <= gx0 || gy1 <= gy0) continue;
     const crop = out.crop(gx0, gy0, gx1, gy1);

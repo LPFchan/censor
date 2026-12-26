@@ -1,17 +1,10 @@
 
-;(function(){
+import pako from 'pako';
+
 var UPNG = {};
 
-// Cloudflare Workers port: pako arrives as an ES module import via
-// globalThis.__censorPako (set by png.js before this file is evaluated).
-// There is no require() or window in this runtime.
-// Resolved lazily: png.js assigns the global after this UMD body runs
-// (import hoisting), but always before any decode/encode call.
-var pako;
-function getPako() { return pako || (pako = globalThis.__censorPako); }
 function log() { if (typeof process=="undefined" || process.env.NODE_ENV=="development") console.log.apply(console, arguments);  }
 (function(UPNG, pako){
-	globalThis.__censorUPNG = UPNG;
 
 	
 
@@ -212,7 +205,7 @@ UPNG.decode._decompress = function(out, dd, w, h) {
 	return dd;
 }
 
-UPNG.decode._inflate = function(data) {  return getPako()["inflate"](data);  }
+UPNG.decode._inflate = function(data) {  return pako["inflate"](data);  }
 
 UPNG.decode._readInterlace = function(data, out)
 {
@@ -596,7 +589,7 @@ UPNG.encode._filterZero = function(img,h,bpp,bpl,data)
 	var fls = [];
 	for(var t=0; t<5; t++) {  if(h*bpl>500000 && (t==2 || t==3 || t==4)) continue;
 		for(var y=0; y<h; y++) UPNG.encode._filterLine(data, img, y, bpl, bpp, t);
-		fls.push(getPako()["deflate"](data));  if(bpp==1) break;
+		fls.push(pako["deflate"](data));  if(bpp==1) break;
 	}
 	var ti, tsize=1e9;
 	for(var i=0; i<fls.length; i++) if(fls[i].length<tsize) {  ti=i;  tsize=fls[i].length;  }
@@ -820,6 +813,5 @@ UPNG.encode.alphaMul = function(img, roundA) {
 
 
 })(UPNG, pako);
-})();
 
-export default globalThis.__censorUPNG;
+export default UPNG;

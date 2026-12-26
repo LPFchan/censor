@@ -1,4 +1,5 @@
 /* censor — nondestructive blur & mosaic editor */
+'use strict';
 
 const MAX_TEX = 4096;
 const { t } = window.i18n;
@@ -53,14 +54,14 @@ async function loadImage(source) {
     updateCursor();
     setLoadStatus('');
     return true;
-  } catch (err) {
+  } catch {
     setLoadStatus(t('openFailed'));
     return false;
   }
 }
 
 $('file').addEventListener('change', async (e) => {
-  const file = e.target.files && e.target.files[0];
+  const file = e.target.files?.[0];
   if (file) await loadImage(file);
   e.target.value = '';
 });
@@ -143,7 +144,7 @@ $('clipboardOpen').addEventListener('click', async () => {
       }
     }
     setLoadStatus(t('clipboardEmpty'));
-  } catch (err) {
+  } catch {
     setLoadStatus(t('clipboardBlocked'));
   }
 });
@@ -152,7 +153,11 @@ $('clipboardOpen').addEventListener('click', async () => {
 $('copyrightYear').textContent = new Date().getFullYear();
 
 const agentOverlay = $('agentOverlay');
+let agentCloseTimer = null;
 const openAgentDialog = () => {
+  clearTimeout(agentCloseTimer);
+  agentCloseTimer = null;
+  agentOverlay.classList.remove('closing');
   agentOverlay.hidden = false;
   // start hidden, then release to the resting state on the next frame so
   // the transition actually plays
@@ -161,8 +166,10 @@ const openAgentDialog = () => {
   $('agentCopy').focus();
 };
 const closeAgentDialog = () => {
+  clearTimeout(agentCloseTimer);
   agentOverlay.classList.add('closing');
-  setTimeout(() => {
+  agentCloseTimer = setTimeout(() => {
+    agentCloseTimer = null;
     agentOverlay.classList.remove('closing');
     agentOverlay.hidden = true;
   }, 180);
@@ -187,7 +194,7 @@ $('agentCopy').addEventListener('click', async () => {
       label.textContent = t('copyPrompt');
       btn.classList.remove('copied');
     }, 1600);
-  } catch (err) {
+  } catch {
     // clipboard blocked: select the text so the user can copy it manually
     const range = document.createRange();
     range.selectNodeContents($('agentPrompt'));
@@ -352,7 +359,7 @@ function render() {
   const sel = state.objects.find(o => o.id === state.selected);
   if (sel) drawSelection(ctx, sel);
   // During Alt-drag the source keeps a dashed outline beside the clone's.
-  if (gesture && gesture.originId && gesture.originId !== state.selected) {
+  if (gesture?.originId && gesture.originId !== state.selected) {
     const src = state.objects.find(o => o.id === gesture.originId);
     if (src) drawOutlineOnly(ctx, src);
   }
@@ -430,7 +437,7 @@ function restoreHistory(index) {
 }
 
 function hasEditHistory() {
-  return history.some(snapshot => snapshot !== history[0]);
+  return historyIndex > 0 && history[historyIndex] !== history[0];
 }
 
 function syncHistoryUI() {
@@ -457,18 +464,24 @@ const heldKeys = { alt: false, shift: false };
 const altHeld = (e) => e.altKey || heldKeys.alt;
 const shiftHeld = (e) => e.shiftKey || heldKeys.shift;
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') {
+  if (e.key === 'Alt') {
     heldKeys.alt = true;
     updateCursor();
   }
   if (e.key === 'Shift') heldKeys.shift = true;
 });
 window.addEventListener('keyup', (e) => {
-  if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') {
+  if (e.key === 'Alt') {
     heldKeys.alt = false;
     updateCursor();
   }
   if (e.key === 'Shift') heldKeys.shift = false;
+});
+window.addEventListener('blur', () => {
+  heldKeys.alt = false;
+  heldKeys.shift = false;
+  state.space = false;
+  updateCursor();
 });
 
 let lastPointer = null;
@@ -842,8 +855,9 @@ function pasteObject() {
 
 function setTool(tool) {
   state.tool = tool;
-  document.querySelectorAll('#toolbar [data-tool]').forEach(b =>
-    b.classList.toggle('on', b.dataset.tool === tool));
+  document.querySelectorAll('#toolbar [data-tool]').forEach(b => {
+    b.classList.toggle('on', b.dataset.tool === tool);
+  });
   $('brushRow').classList.toggle('show', tool === 'pen');
   updateCursor();
 }
@@ -863,8 +877,9 @@ function selectObject(id) {
 }
 
 function syncSelUI(obj) {
-  document.querySelectorAll('#selbar [data-effect]').forEach(b =>
-    b.classList.toggle('on', b.dataset.effect === obj.effect));
+  document.querySelectorAll('#selbar [data-effect]').forEach(b => {
+    b.classList.toggle('on', b.dataset.effect === obj.effect);
+  });
   const slider = $('selIntensity');
   slider.min = obj.effect === 'blur' ? 2 : 1;
   slider.max = obj.effect === 'blur' ? 80 : 64;
@@ -909,7 +924,9 @@ $('selDone').addEventListener('click', () => selectObject(null));
 document.querySelectorAll('#newbar [data-effect]').forEach(btn => {
   btn.addEventListener('click', () => {
     state.mode = btn.dataset.effect;
-    document.querySelectorAll('#newbar [data-effect]').forEach(b => b.classList.toggle('on', b === btn));
+    document.querySelectorAll('#newbar [data-effect]').forEach(b => {
+      b.classList.toggle('on', b === btn);
+    });
     state.intensity = state.mode === 'blur' ? 12 : 32;
     syncNewUI();
   });
@@ -983,7 +1000,7 @@ $('btnCopy').addEventListener('click', async () => {
     button.classList.add('copied');
     $('copyStatus').textContent = t('copySuccess');
     setTimeout(() => button.classList.remove('copied'), 1200);
-  } catch (err) {
+  } catch {
     alert(t('copyFailed'));
   }
 });
@@ -995,12 +1012,12 @@ $('btnSave').addEventListener('click', async () => {
     const name = 'censored-' + Date.now() + '.png';
     const file = new File([blob], name, { type: 'image/png' });
     // on mobile, sharing drops the image straight into Photos/Files
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    if (navigator.canShare?.({ files: [file] })) {
       try {
         await navigator.share({ files: [file] });
         return;
       } catch (err) {
-        if (err && err.name === 'AbortError') return; // user cancelled the sheet
+        if (err?.name === 'AbortError') return; // user cancelled the sheet
       }
     }
     const a = document.createElement('a');
@@ -1008,7 +1025,7 @@ $('btnSave').addEventListener('click', async () => {
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  } catch (err) {
+  } catch {
     alert(t('saveFailed'));
   }
 });
@@ -1031,7 +1048,15 @@ function adjustIntensity(delta) {
   syncNewUI();
 }
 
+function isEditableTarget(target) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target.tagName === 'TEXTAREA') return true;
+  return target.tagName === 'INPUT' && target.type !== 'range';
+}
+
 window.addEventListener('keydown', (e) => {
+  if (!state.img || !agentOverlay.hidden || isEditableTarget(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'z') {
     restoreHistory(historyIndex + (e.shiftKey ? 1 : -1));
@@ -1053,7 +1078,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if (state.img && !mod && !e.altKey) {
+  if (!mod && !e.altKey) {
     const tools = { m: 'rect', v: 'move', b: 'pen' };
     const tool = tools[e.key.toLowerCase()];
     if (tool) {

@@ -1,3 +1,5 @@
+'use strict';
+
 const CACHE = 'censor-v19';
 const ASSETS = [
   './',

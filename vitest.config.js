@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 
-// The suite runs inside workerd so the bundled WASM codecs (mozjpeg, UPNG)
+// The suite runs inside workerd so the bundled WASM codecs (libjpeg-turbo, UPNG)
 // and the assets binding behave exactly as they do in production.
 export default defineConfig({
   plugins: [

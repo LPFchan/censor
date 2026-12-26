@@ -1,0 +1,47 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "files": {
+    "includes": [
+      "worker/**/*.js",
+      "public/**/*.js",
+      "test/**/*.js",
+      "vitest.config.js",
+      "!worker/lib/jpeg_*.js",
+      "!worker/lib/png-upng.js"
+    ]
+  },
+  "formatter": {
+    "enabled": false
+  },
+  "assist": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["public/**/*.js"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noRedundantUseStrict": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["worker/lib/resize.js"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "useMathMinMax": "off"
+          }
+        }
+      }
+    }
+  ]
+}

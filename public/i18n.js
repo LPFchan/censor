@@ -1,4 +1,5 @@
 /* Browser-locale UI translations. Missing messages always fall back to English. */
+'use strict';
 
 (() => {
   const english = {

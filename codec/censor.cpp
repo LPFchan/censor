@@ -215,8 +215,18 @@ struct Snap {
   long mcus_x, mcus_y;
 };
 
-static void censor_band(j_decompress_ptr src, const Plane& P, const Region& R, const Snap& S,
-                        long my0, long my1) {
+// Pure POD/C helper so libjpeg longjmp never unwinds through C++ vectors in censor_band.
+static bool access_barray_row(j_decompress_ptr src, censor_error_mgr* jerr, jvirt_barray_ptr coefs,
+                              JDIMENSION row, boolean writable, JBLOCKARRAY* out) {
+  if (setjmp(jerr->setjmp_buffer)) {
+    return false;
+  }
+  *out = (*src->mem->access_virt_barray)(reinterpret_cast<j_common_ptr>(src), coefs, row, 1, writable);
+  return true;
+}
+
+static bool censor_band(j_decompress_ptr src, censor_error_mgr* jerr, const Plane& P,
+                        const Region& R, const Snap& S, long my0, long my1) {
   const double fx = static_cast<double>(P.hs) / P.hmax, fy = static_cast<double>(P.vs) / P.vmax;
   const long ry0 = my0 - S.pad_y < 0 ? 0 : my0 - S.pad_y;
   const long ry1 = my1 + S.pad_y > S.mcus_y ? S.mcus_y : my1 + S.pad_y;
@@ -227,7 +237,7 @@ static void censor_band(j_decompress_ptr src, const Plane& P, const Region& R, c
   const int rby0 = bl(ry0, P.vs, P.hb), rby1 = bl(ry1, P.vs, P.hb);
   const int wbx0 = bl(S.mx0, P.hs, P.wb), wbx1 = bl(S.mx1, P.hs, P.wb);
   const int wby0 = bl(my0, P.vs, P.hb), wby1 = bl(my1, P.vs, P.hb);
-  if (wbx1 <= wbx0 || wby1 <= wby0) return;
+  if (wbx1 <= wbx0 || wby1 <= wby0) return true;
 
   const int pw = (rbx1 - rbx0) * 8, ph = (rby1 - rby0) * 8;  // patch, component px
   const int ox = rbx0 * 8, oy = rby0 * 8;                     // patch origin, component px
@@ -235,7 +245,8 @@ static void censor_band(j_decompress_ptr src, const Plane& P, const Region& R, c
   std::vector<float> patch(static_cast<size_t>(pw) * ph);
 
   for (int by = rby0; by < rby1; by++) {
-    JBLOCKARRAY rows = (*src->mem->access_virt_barray)((j_common_ptr)src, P.coefs, by, 1, FALSE);
+    JBLOCKARRAY rows = nullptr;
+    if (!access_barray_row(src, jerr, P.coefs, static_cast<JDIMENSION>(by), FALSE, &rows)) return false;
     for (int bx = rbx0; bx < rbx1; bx++) {
       idct8x8(rows[0][bx], q, &patch[static_cast<size_t>(by - rby0) * 8 * pw + (bx - rbx0) * 8], pw);
     }
@@ -257,7 +268,7 @@ static void censor_band(j_decompress_ptr src, const Plane& P, const Region& R, c
     mask.assign(static_cast<size_t>(ww) * (wy1 - wy0), 0.0f);
     const double cx = (R.x0 + R.x1) / 2 * fx - ox, cy = (R.y0 + R.y1) / 2 * fy - oy;
     const double rx = (R.x1 - R.x0) / 2 * fx, ry = (R.y1 - R.y0) / 2 * fy;
-    if (rx <= 0 || ry <= 0) return;
+    if (rx <= 0 || ry <= 0) return true;
     const double rmin = rx < ry ? rx : ry;
     for (int y = wy0; y < wy1; y++) {
       for (int x = wx0; x < wx1; x++) {
@@ -325,7 +336,8 @@ static void censor_band(j_decompress_ptr src, const Plane& P, const Region& R, c
   }
 
   for (int by = wby0; by < wby1; by++) {
-    JBLOCKARRAY rows = (*src->mem->access_virt_barray)((j_common_ptr)src, P.coefs, by, 1, TRUE);
+    JBLOCKARRAY rows = nullptr;
+    if (!access_barray_row(src, jerr, P.coefs, static_cast<JDIMENSION>(by), TRUE, &rows)) return false;
     for (int bx = wbx0; bx < wbx1; bx++) {
       if (!mask.empty()) {  // skip blocks the ellipse does not reach at all
         bool any = false;
@@ -336,22 +348,23 @@ static void censor_band(j_decompress_ptr src, const Plane& P, const Region& R, c
       fdct8x8(&patch[static_cast<size_t>(by - rby0) * 8 * pw + (bx - rbx0) * 8], pw, q, rows[0][bx]);
     }
   }
+  return true;
 }
 
-static void censor_region(j_decompress_ptr src, const Plane& P, const Region& R) {
+static bool censor_region(j_decompress_ptr src, censor_error_mgr* jerr, const Plane& P, const Region& R) {
   const int mw = 8 * P.hmax, mh = 8 * P.vmax;  // MCU in luma pixels
   // Pixel path masks [floor(x0), ceil(x1)); snap that outward to the MCU grid.
   const long px0 = static_cast<long>(floor(R.x0)), py0 = static_cast<long>(floor(R.y0));
   const long px1 = static_cast<long>(ceil(R.x1)), py1 = static_cast<long>(ceil(R.y1));
   Snap S;
-  S.mcus_x = (src->image_width + mw - 1) / mw;
-  S.mcus_y = (src->image_height + mh - 1) / mh;
+  S.mcus_x = (static_cast<long>(src->image_width) + mw - 1) / mw;
+  S.mcus_y = (static_cast<long>(src->image_height) + mh - 1) / mh;
   S.mx0 = px0 < 0 ? 0 : px0 / mw;
   S.mx1 = (px1 + mw - 1) / mw;
   long my0 = py0 < 0 ? 0 : py0 / mh, my1 = (py1 + mh - 1) / mh;
   if (S.mx1 > S.mcus_x) S.mx1 = S.mcus_x;
   if (my1 > S.mcus_y) my1 = S.mcus_y;
-  if (S.mx1 <= S.mx0 || my1 <= my0) return;
+  if (S.mx1 <= S.mx0 || my1 <= my0) return true;
   // Context ring: one full mosaic cell (a cell touching the written blocks
   // then lies entirely inside the patch) or the blur's whole support.
   const long pad_px = R.effect == 0 ? R.strength : 4L * R.strength + 16;
@@ -367,8 +380,9 @@ static void censor_region(j_decompress_ptr src, const Plane& P, const Region& R)
   if (band < 1) band = 1;
   for (long b0 = my0; b0 < my1; b0 += band) {
     const long b1 = b0 + band < my1 ? b0 + band : my1;
-    censor_band(src, P, R, S, b0, b1);
+    if (!censor_band(src, jerr, P, R, S, b0, b1)) return false;
   }
+  return true;
 }
 
 // --- entry point -------------------------------------------------------------
@@ -392,6 +406,76 @@ static void write_orientation_marker(j_compress_ptr dst, int orientation) {
   jpeg_write_marker(dst, JPEG_APP0 + 1, buf, sizeof buf);
 }
 
+struct CensorState {
+  jpeg_decompress_struct src{};
+  jpeg_compress_struct dst{};
+  censor_error_mgr jerr{};
+  jvirt_barray_ptr* coefs = nullptr;
+  unsigned char* out = nullptr;
+  unsigned long out_size = 0;
+  bool src_created = false;
+  bool dst_created = false;
+  const char* custom_error = nullptr;
+};
+
+// Pure POD/C stages: no C++ objects with non-trivial destructors live across
+// setjmp/longjmp, and all mutated state lives in `*st` (caller's stack frame).
+static bool read_jpeg_stage(const unsigned char* data, size_t size, CensorState* st) {
+  st->src.err = jpeg_std_error(&st->jerr.pub);
+  st->jerr.pub.error_exit = censor_error_exit;
+  st->jerr.pub.output_message = censor_output_message;
+  if (setjmp(st->jerr.setjmp_buffer)) {
+    return false;
+  }
+
+  st->src_created = true;
+  jpeg_create_decompress(&st->src);
+  jpeg_mem_src(&st->src, data, size);
+  jpeg_save_markers(&st->src, JPEG_APP0 + 2, 0xFFFF);  // ICC profile
+  jpeg_read_header(&st->src, TRUE);
+  if (st->src.arith_code) {
+    st->custom_error = "arithmetic-coded JPEG is not supported; re-save it with Huffman coding";
+    return false;
+  }
+  if (st->src.data_precision != 8) {
+    st->custom_error = "only 8-bit JPEG is supported";
+    return false;
+  }
+  st->coefs = jpeg_read_coefficients(&st->src);
+  return true;
+}
+
+static bool write_jpeg_stage(size_t input_size, int orientation, CensorState* st) {
+  st->dst.err = st->src.err;
+  if (setjmp(st->jerr.setjmp_buffer)) {
+    return false;
+  }
+
+  st->dst_created = true;
+  jpeg_create_compress(&st->dst);
+  // Pre-size the output so jpeg_mem_dest does not grow by doubling (each
+  // step copies, briefly holding old and new buffers). A censored baseline
+  // re-encode rarely exceeds the input; std Huffman tables after optimised
+  // ones, or progressive -> baseline, can add a few percent.
+  st->out_size = input_size + input_size / 8 + 65536;
+  st->out = static_cast<unsigned char*>(malloc(st->out_size));
+  if (!st->out) {
+    st->custom_error = "out of memory";
+    return false;
+  }
+  jpeg_mem_dest(&st->dst, &st->out, &st->out_size);
+  jpeg_copy_critical_parameters(&st->src, &st->dst);
+  st->dst.optimize_coding = FALSE;
+  jpeg_write_coefficients(&st->dst, st->coefs);
+  if (orientation > 1 && orientation <= 8) write_orientation_marker(&st->dst, orientation);
+  for (jpeg_saved_marker_ptr m = st->src.marker_list; m != nullptr; m = m->next) {
+    jpeg_write_marker(&st->dst, m->marker, m->data, m->data_length);
+  }
+  jpeg_finish_compress(&st->dst);
+  jpeg_finish_decompress(&st->src);
+  return true;
+}
+
 // regions: flat Float64Array, 9 numbers per region (see struct Region).
 // orientation: EXIF value to stamp on the output (1 = none).
 val censor(std::string image_in, val regions_js, int orientation) {
@@ -405,78 +489,46 @@ val censor(std::string image_in, val regions_js, int orientation) {
                         static_cast<int>(flat[i + 6]), flat[i + 7], flat[i + 8] });
   }
 
-  jpeg_decompress_struct src;
-  jpeg_compress_struct dst;
-  censor_error_mgr jerr;
-  unsigned char* out = nullptr;
-  unsigned long out_size = 0;
-  bool dst_created = false;
-
-  src.err = jpeg_std_error(&jerr.pub);
-  dst.err = src.err;
-  jerr.pub.error_exit = censor_error_exit;
-  jerr.pub.output_message = censor_output_message;
-  if (setjmp(jerr.setjmp_buffer)) {
-    if (dst_created) jpeg_destroy_compress(&dst);
-    jpeg_destroy_decompress(&src);
-    free(out);
-    return fail(jerr.message);
-  }
-
+  CensorState st;
   const double t0 = emscripten_get_now();
-  jpeg_create_decompress(&src);
-  jpeg_mem_src(&src, reinterpret_cast<const unsigned char*>(image_in.data()), image_in.size());
-  jpeg_save_markers(&src, JPEG_APP0 + 2, 0xFFFF);  // ICC profile
-  jpeg_read_header(&src, TRUE);
-  if (src.arith_code) {
-    jpeg_destroy_decompress(&src);
-    return fail("arithmetic-coded JPEG is not supported; re-save it with Huffman coding");
+  if (!read_jpeg_stage(reinterpret_cast<const unsigned char*>(image_in.data()), image_in.size(), &st)) {
+    if (st.src_created) jpeg_destroy_decompress(&st.src);
+    return fail(st.custom_error ? st.custom_error : st.jerr.message);
   }
-  if (src.data_precision != 8) {
-    jpeg_destroy_decompress(&src);
-    return fail("only 8-bit JPEG is supported");
-  }
-  jvirt_barray_ptr* coefs = jpeg_read_coefficients(&src);
   const double t1 = emscripten_get_now();
 
   std::vector<Plane> planes;
-  for (int ci = 0; ci < src.num_components; ci++) {
-    jpeg_component_info* c = src.comp_info + ci;
-    planes.push_back({ c, coefs[ci], c->h_samp_factor, c->v_samp_factor,
-                       src.max_h_samp_factor, src.max_v_samp_factor,
+  for (int ci = 0; ci < st.src.num_components; ci++) {
+    jpeg_component_info* c = st.src.comp_info + ci;
+    planes.push_back({ c, st.coefs[ci], c->h_samp_factor, c->v_samp_factor,
+                       st.src.max_h_samp_factor, st.src.max_v_samp_factor,
                        static_cast<int>(c->downsampled_width), static_cast<int>(c->downsampled_height),
                        static_cast<int>(c->width_in_blocks), static_cast<int>(c->height_in_blocks) });
   }
-  for (const Region& r : regions) for (const Plane& p : planes) censor_region(&src, p, r);
+  for (const Region& r : regions) {
+    for (const Plane& p : planes) {
+      if (!censor_region(&st.src, &st.jerr, p, r)) {
+        jpeg_destroy_decompress(&st.src);
+        return fail(st.jerr.message);
+      }
+    }
+  }
   const double t2 = emscripten_get_now();
 
-  jpeg_create_compress(&dst);
-  dst_created = true;
-  // Pre-size the output so jpeg_mem_dest does not grow by doubling (each
-  // step copies, briefly holding old and new buffers). A censored baseline
-  // re-encode rarely exceeds the input; std Huffman tables after optimised
-  // ones, or progressive -> baseline, can add a few percent.
-  out_size = image_in.size() + image_in.size() / 8 + 65536;
-  out = static_cast<unsigned char*>(malloc(out_size));
-  if (!out) { jpeg_destroy_compress(&dst); jpeg_destroy_decompress(&src); return fail("out of memory"); }
-  jpeg_mem_dest(&dst, &out, &out_size);
-  jpeg_copy_critical_parameters(&src, &dst);
-  dst.optimize_coding = FALSE;
-  jpeg_write_coefficients(&dst, coefs);
-  if (orientation > 1 && orientation <= 8) write_orientation_marker(&dst, orientation);
-  for (jpeg_saved_marker_ptr m = src.marker_list; m != nullptr; m = m->next) {
-    jpeg_write_marker(&dst, m->marker, m->data, m->data_length);
+  if (!write_jpeg_stage(image_in.size(), orientation, &st)) {
+    if (st.dst_created) jpeg_destroy_compress(&st.dst);
+    jpeg_destroy_decompress(&st.src);
+    free(st.out);
+    return fail(st.custom_error ? st.custom_error : st.jerr.message);
   }
-  jpeg_finish_compress(&dst);
-  jpeg_finish_decompress(&src);
   const double t3 = emscripten_get_now();
 
-  jpeg_destroy_compress(&dst);
-  jpeg_destroy_decompress(&src);
+  jpeg_destroy_compress(&st.dst);
+  jpeg_destroy_decompress(&st.src);
 
   val result = val::object();
-  result.set("data", val::global("Uint8Array").new_(typed_memory_view(static_cast<size_t>(out_size), out)));
-  free(out);
+  result.set("data", val::global("Uint8Array").new_(typed_memory_view(static_cast<size_t>(st.out_size), st.out)));
+  free(st.out);
   result.set("readMs", t1 - t0);
   result.set("workMs", t2 - t1);
   result.set("writeMs", t3 - t2);

@@ -81,8 +81,14 @@ function rateLimited(ip, now = Date.now()) {
   const recent = list.filter((t) => now - t < 60_000).length;
   if (list.length >= RATE_PER_HOUR || recent >= RATE_PER_MINUTE) {
     state.hits.set(ip, list);
-    const oldest = list[list.length - RATE_PER_MINUTE] ?? now;
-    return Math.max(1, Math.ceil((60_000 - (now - oldest)) / 1000));
+    let waitMs = 0;
+    if (list.length >= RATE_PER_HOUR) {
+      waitMs = Math.max(waitMs, 3_600_000 - (now - list[list.length - RATE_PER_HOUR]));
+    }
+    if (recent >= RATE_PER_MINUTE) {
+      waitMs = Math.max(waitMs, 60_000 - (now - list[list.length - RATE_PER_MINUTE]));
+    }
+    return Math.max(1, Math.ceil(waitMs / 1000));
   }
   list.push(now);
   state.hits.set(ip, list);
